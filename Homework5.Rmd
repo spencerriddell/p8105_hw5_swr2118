@@ -1,0 +1,290 @@
+---
+title: "P8105 Homework 5 — spencerriddell"
+output:
+  github_document:
+    toc: true
+    toc_depth: 2
+    fig_width: 8
+    fig_height: 5
+editor_options:
+  chunk_output_type: inline
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.align = "center", out.width = "100%"
+)
+set.seed(20251111)
+```
+
+```{r libs}
+library(tidyverse)
+library(broom)
+library(glue)
+library(scales)
+```
+
+# Problem 1 — Birthday problem simulation
+
+Suppose there are 365 equally likely birthdays (ignoring leap years). We want the probability that at least two people share a birthday in a group of size `n`.
+
+## Function and simulation
+
+```{r p1-fn}
+# Returns TRUE if there is at least one shared birthday in a group of size n
+shared_birthday <- function(n, days_in_year = 365) {
+  bdays <- sample.int(days_in_year, size = n, replace = TRUE)
+  any(duplicated(bdays))
+}
+
+# For a given n, estimate probability via Monte Carlo with 'reps' simulations
+estimate_prob_shared <- function(n, reps = 10000L) {
+  mean(replicate(reps, shared_birthday(n)))
+}
+```
+
+```{r p1-sim}
+group_sizes <- 2:50
+
+p1_results <-
+  tibble(group_size = group_sizes) |>
+  mutate(prob_shared = map_dbl(group_size, estimate_prob_shared))
+
+p1_results
+```
+
+## Plot and comments
+
+```{r p1-plot, fig.cap="Estimated probability of ≥1 shared birthday vs group size (10,000 sims per n)"}
+ggplot(p1_results, aes(x = group_size, y = prob_shared)) +
+  geom_line(color = "#2C7FB8", linewidth = 1) +
+  geom_point(color = "#253494") +
+  geom_hline(yintercept = 0.5, linetype = 2, color = "gray40") +
+  annotate("text", x = 23, y = 0.52, label = "0.5 probability", hjust = 0, size = 4) +
+  scale_y_continuous(labels = percent_format(accuracy = 1)) +
+  scale_x_continuous(breaks = seq(0, 50, by = 5)) +
+  labs(
+    x = "Group size (n)",
+    y = "Probability of at least one shared birthday",
+    title = "Birthday paradox: probability rises quickly with group size"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+The probability increases rapidly with group size; it exceeds 50% near n ≈ 23, illustrating the classic “birthday paradox.”
+
+# Problem 2 — Power for a one-sample t-test
+
+## Simulation
+
+```{r p2-sim}
+simulate_t_experiment <- function(mu, n = 30, sigma = 5, reps = 5000L, alpha = 0.05) {
+  # Simulate 'reps' datasets and run t.test against 0
+  tibble(rep_id = seq_len(reps)) |>
+    mutate(
+      x = map(rep_id, ~ rnorm(n, mean = mu, sd = sigma)),
+      t_out = map(x, ~ t.test(.x, mu = 0)),
+      tidy = map(t_out, broom::tidy)
+    ) |>
+    select(rep_id, tidy) |>
+    unnest(tidy) |>
+    transmute(
+      mu_true = mu,
+      rep_id,
+      mu_hat = estimate,          # sample mean
+      p_value = p.value,
+      reject = p_value < alpha
+    )
+}
+
+mu_vals <- 0:6
+
+p2_raw <-
+  map_dfr(mu_vals, simulate_t_experiment)
+
+p2_raw
+```
+
+## Power vs effect size
+
+```{r p2-power, fig.cap="Power (proportion of rejections) vs true mean μ"}
+p2_power <-
+  p2_raw |>
+  group_by(mu_true) |>
+  summarise(power = mean(reject), .groups = "drop")
+
+ggplot(p2_power, aes(x = mu_true, y = power)) +
+  geom_line(color = "#1B9E77", linewidth = 1) +
+  geom_point(size = 2, color = "#1B9E77") +
+  scale_y_continuous(labels = percent_format(accuracy = 1), limits = c(0, 1)) +
+  scale_x_continuous(breaks = mu_vals) +
+  labs(
+    x = "True mean μ",
+    y = "Power (Pr[reject H0])",
+    title = "Power increases with effect size"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+Power increases with effect size: larger deviations from 0 are more likely to be detected at fixed n and σ.
+
+## Estimates overall and conditional on rejection
+
+```{r p2-estimates, fig.cap="Average μ̂ overall vs conditional on rejection"}
+p2_est_overall <-
+  p2_raw |>
+  group_by(mu_true) |>
+  summarise(mu_hat_avg = mean(mu_hat), .groups = "drop")
+
+p2_est_reject <-
+  p2_raw |>
+  filter(reject) |>
+  group_by(mu_true) |>
+  summarise(mu_hat_avg_reject = mean(mu_hat), .groups = "drop")
+
+p2_estimates <- p2_est_overall |>
+  left_join(p2_est_reject, by = "mu_true")
+
+p2_estimates
+```
+
+```{r p2-est-plot}
+ggplot() +
+  geom_line(
+    data = p2_est_overall,
+    aes(x = mu_true, y = mu_hat_avg, color = "Overall"),
+    linewidth = 1
+  ) +
+  geom_point(
+    data = p2_est_overall,
+    aes(x = mu_true, y = mu_hat_avg, color = "Overall"),
+    size = 2
+  ) +
+  geom_line(
+    data = p2_est_reject,
+    aes(x = mu_true, y = mu_hat_avg_reject, color = "Conditional on reject"),
+    linewidth = 1
+  ) +
+  geom_point(
+    data = p2_est_reject,
+    aes(x = mu_true, y = mu_hat_avg_reject, color = "Conditional on reject"),
+    size = 2
+  ) +
+  scale_color_manual(values = c("Overall" = "#7570B3", "Conditional on reject" = "#D95F02")) +
+  scale_x_continuous(breaks = mu_vals) +
+  labs(
+    x = "True mean μ",
+    y = "Average of μ̂",
+    color = "",
+    title = "Average estimates overall vs only among rejections"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+The overall average of μ̂ is approximately unbiased (near the true μ).
+
+The conditional average among rejections is upwardly biased relative to μ for small to moderate μ (the “winner’s curse” or selection bias): only extreme samples tend to reject, inflating the conditional mean.
+
+# Problem 3 — Homicides in large U.S. cities
+
+Data source: Washington Post’s homicide data.
+
+## Load and describe raw data
+
+```{r p3-load}
+wp_url <- "https://raw.githubusercontent.com/washingtonpost/data-homicides/master/homicide-data.csv"
+local_path <- "data/homicide-data.csv"
+
+if (!file.exists(local_path)) {
+  download.file(wp_url, destfile = local_path, mode = "wb", quiet = TRUE)
+}
+
+homicides_raw <- readr::read_csv(local_path, show_col_types = FALSE)
+glimpse(homicides_raw)
+```
+
+The variables in the dataset include identifiers, victim demographics, incident location (`city`, `state`, `lat`, `lon`), dates, and `disposition` indicating case status. The number of rows equals total homicide incidents in the 50 cities covered by the dataset.
+
+## Create city_state and summarize totals and unsolved
+
+```{r p3-summarize}
+unsolved_levels <- c("Closed without arrest", "Open/No arrest")
+
+homicides_by_city <-
+  homicides_raw |>
+  mutate(city_state = glue("{city}, {state}")) |>
+  group_by(city_state) |>
+  summarise(
+    total = n(),
+    unsolved = sum(disposition %in% unsolved_levels),
+    .groups = "drop"
+  ) |>
+  arrange(desc(unsolved / total))
+
+homicides_by_city
+```
+
+## Baltimore, MD: estimate unsolved proportion and CI
+
+```{r p3-baltimore}
+baltimore <- homicides_by_city |>
+  filter(city_state == "Baltimore, MD") |>
+  slice(1)
+
+baltimore_test <- prop.test(x = baltimore$unsolved, n = baltimore$total)
+
+baltimore_tidy <- broom::tidy(baltimore_test)
+
+baltimore_tidy |>
+  transmute(
+    city_state = "Baltimore, MD",
+    estimate = estimate, conf.low = conf.low, conf.high = conf.high
+  )
+```
+
+The estimated proportion of unsolved homicides in Baltimore, MD is `r percent(baltimore_tidy$estimate, 0.1)`, with a `r percent(0.95)` CI of `r percent(baltimore_tidy$conf.low, 0.1)` to `r percent(baltimore_tidy$conf.high, 0.1)`.
+
+## prop.test for each city and tidy results
+
+```{r p3-all-prop}
+city_prop_tests <-
+  homicides_by_city |>
+  mutate(
+    test = map2(unsolved, total, ~ prop.test(.x, .y)),
+    test_tidy = map(test, broom::tidy)
+  ) |>
+  select(city_state, total, unsolved, test_tidy) |>
+  unnest(test_tidy) |>
+  transmute(
+    city_state,
+    total,
+    unsolved,
+    estimate,
+    conf.low,
+    conf.high
+  )
+
+city_prop_tests
+```
+
+## Plot: estimated proportions and 95% CIs by city
+
+Cities are ordered by the estimated unsolved proportion.
+
+```{r p3-plot, fig.height=12, fig.cap="Estimated proportion of unsolved homicides by city with 95% CIs"}
+city_prop_tests_ordered <-
+  city_prop_tests |>
+  mutate(city_state = fct_reorder(city_state, estimate))
+
+ggplot(city_prop_tests_ordered, aes(x = estimate, y = city_state)) +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0, color = "gray50") +
+  geom_point(color = "#2C3E50", size = 2) +
+  scale_x_continuous(labels = percent_format(accuracy = 1), limits = c(0, 1)) +
+  labs(
+    x = "Estimated proportion unsolved (with 95% CI)",
+    y = "City",
+    title = "Unsolved homicide proportions across large U.S. cities"
+  ) +
+  theme_minimal(base_size = 12)
+```
